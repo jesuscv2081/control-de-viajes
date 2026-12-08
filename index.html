@@ -1,1 +1,327 @@
 
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#12365b">
+<title>Control de viajes</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f0f4f8;color:#172b40;font-family:Arial,sans-serif}
+header{background:#12365b;color:white;padding:22px;text-align:center}
+main{max-width:850px;margin:auto;padding:16px}
+section,article{background:white;border-radius:14px;padding:18px;margin-bottom:15px;box-shadow:0 2px 8px #0001}
+h1,h2,h3{margin-top:0}
+label{display:block;margin-top:12px;font-weight:bold}
+input,select,button{width:100%;padding:13px;margin:6px 0;border:1px solid #cbd5e1;border-radius:9px;font-size:16px}
+button{background:#1764b0;color:white;border:0;font-weight:bold}
+button:disabled{opacity:.5}
+nav{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:15px}
+.rojo{color:#c62828;font-weight:bold}
+.verde{color:#16803c;font-weight:bold}
+.folio{color:#1764b0;font-size:20px;font-weight:bold}
+[hidden]{display:none!important}
+#mensaje{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<header>
+<h1>🚛 Control de viajes</h1>
+Manzanillo · México
+</header>
+<main>
+<p id="mensaje" role="status"></p>
+<section id="login">
+<h2>Iniciar sesión</h2>
+<form id="acceso">
+<label>Correo electrónico</label>
+<input id="correo" type="email" required autocomplete="username">
+<label>Contraseña</label>
+<input id="clave" type="password" required autocomplete="current-password">
+<button>Entrar</button>
+</form>
+</section>
+
+<div id="app" hidden>
+<nav>
+<button onclick="inicio()">Inicio</button>
+<button onclick="nuevo()">Nuevo viaje</button>
+<button onclick="historial()">Historial</button>
+<button onclick="reportes()">Reportes</button>
+<button onclick="catalogos()">Catálogos</button>
+<button onclick="salir()">Cerrar sesión</button>
+</nav>
+<div id="contenido"></div>
+</div>
+</main>
+
+<script>
+const db=supabase.createClient(
+'https://eqgcwzsdysqvcptgbidl.supabase.co',
+'sb_publishable_JwZ_uTffFvzpuAyF6m0w3g_ezpkNFDT'
+);
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,
+c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let cats=[],bases=[];
+let version=0;
+
+function mensaje(t=''){
+$('mensaje').textContent=t;
+}
+function mostrar(html){
+$('contenido').innerHTML=html;
+}
+async function consulta(p){
+const {data,error}=await p;
+if(error)throw new Error(error.message);
+return data;
+}
+async function cargar(){
+cats=await consulta(db.from('catalogos').select('*').order('nombre'));
+bases=await consulta(db.from('bases').select('*'));
+}
+async function entrar(){
+const actual=++version;
+const autorizado=await consulta(db.rpc('es_propietario'));
+if(actual!==version)return;
+if(!autorizado){
+await db.auth.signOut();
+throw new Error('Usuario no autorizado');
+}
+await cargar();
+if(actual!==version)return;
+$('login').hidden=true;
+$('app').hidden=false;
+await inicio();
+}
+$('acceso').onsubmit=async e=>{
+e.preventDefault();
+mensaje('Conectando...');
+try{
+await consulta(db.auth.signInWithPassword({
+email:$('correo').value,
+password:$('clave').value
+}));
+$('clave').value='';
+await entrar();
+}catch(e){mensaje(e.message)}
+};
+async function salir(){
+version++;
+await db.auth.signOut();
+$('app').hidden=true;
+$('login').hidden=false;
+mostrar('');
+cats=[];bases=[];
+mensaje('');
+}
+async function inicio(){
+try{
+await cargar();
+const v=await consulta(db.from('viajes').select('id,modalidad,velocidad'));
+mostrar(`<section><h2>Resumen general</h2>
+<p>Viajes: <b>${v.length}</b></p>
+<p>Contenedores: <b>${v.reduce((a,b)=>a+b.modalidad,0)}</b></p>
+<p class="rojo">Viajes con exceso: ${v.filter(x=>x.velocidad>95).length}</p>
+</section>`+bases.map(b=>`<section>
+<h3>${esc(b.id)}</h3>
+Siguiente folio:
+<p class="folio">${esc(b.prefijo)} ${esc(b.siguiente??'Pendiente')}</p>
+</section>`).join(''));
+mensaje('');
+}catch(e){mensaje(e.message)}
+}
+function opciones(tipo){
+return '<option value="">Seleccionar</option>'+
+cats.filter(c=>c.tipo===tipo&&c.activo)
+.map(c=>`<option>${esc(c.nombre)}</option>`).join('');
+}
+function lista(tipo){
+return `<datalist id="lista_${tipo}">`+
+cats.filter(c=>c.tipo===tipo&&c.activo)
+.map(c=>`<option value="${esc(c.nombre)}">`).join('')+
+'</datalist>';
+}
+async function nuevo(){
+try{
+await cargar();
+mostrar(`<section>
+<h2>Nuevo viaje</h2>
+<form id="viaje">
+<label>Base</label>
+<select id="base" onchange="folios()">
+${bases.map(b=>`<option value="${esc(b.id)}">${esc(b.id)}</option>`).join('')}
+</select>
+<label>Modalidad</label>
+<select id="modo" onchange="contenedores()">
+<option value="1">Sencillo</option>
+<option value="2">Doble</option>
+</select>
+<label>Fecha de salida</label>
+<input id="salida" type="date" required>
+<label>Fecha de llegada</label>
+<input id="llegada" type="date" required>
+<label>Unidad ECO</label>
+<select id="eco" required>${opciones('unidad')}</select>
+<label>Operador</label>
+<select id="operador" required>${opciones('operador')}</select>
+<label>Destino</label>
+<input id="destino" list="lista_destino" required>
+<label>Velocidad máxima km/h</label>
+<input id="velocidad" type="number" min="0" step="any" required>
+<div id="cajas"></div>
+${['cliente','naviera','origen','destino'].map(lista).join('')}
+<button id="guardar">Guardar viaje</button>
+</form></section>`);
+contenedores();
+$('viaje').onsubmit=guardar;
+mensaje('');
+}catch(e){mensaje(e.message)}
+}
+function contenedores(){
+const anteriores=[0,1].map(i=>
+Object.fromEntries(['numero','cliente','naviera','origen']
+.map(k=>[k,$(k+i)?.value||''])));
+$('cajas').innerHTML=Array.from(
+{length:Number($('modo').value)},(_,i)=>`
+<article>
+<h3>Contenedor ${i+1}</h3>
+<p class="folio" id="folio${i}"></p>
+<label>Número de contenedor</label>
+<input id="numero${i}" required autocapitalize="characters">
+<label>Cliente</label>
+<input id="cliente${i}" list="lista_cliente" required>
+<label>Naviera</label>
+<input id="naviera${i}" list="lista_naviera" required>
+<label>Origen</label>
+<input id="origen${i}" list="lista_origen" required>
+</article>`).join('');
+anteriores.forEach((r,i)=>Object.keys(r).forEach(k=>{
+if($(k+i))$(k+i).value=r[k];
+}));
+folios();
+}
+function folios(){
+const b=bases.find(b=>b.id===$('base').value);
+for(let i=0;i<Number($('modo').value);i++){
+$('folio'+i).textContent=b.siguiente==null?
+'Consecutivo pendiente':b.prefijo+' '+(b.siguiente+i);
+}
+}
+async function guardar(e){
+e.preventDefault();
+const boton=$('guardar');
+boton.disabled=true;
+try{
+if($('llegada').value<$('salida').value)
+throw new Error('Revisa las fechas');
+const c=Array.from({length:Number($('modo').value)},(_,i)=>
+Object.fromEntries(['numero','cliente','naviera','origen']
+.map(k=>[k,$(k+i).value.trim()])));
+c.forEach(x=>x.numero=x.numero.toUpperCase());
+if(c.some(x=>Object.values(x).some(v=>!v)))
+throw new Error('Completa todos los datos');
+if(new Set(c.map(x=>x.numero)).size!==c.length)
+throw new Error('Los contenedores deben ser diferentes');
+await consulta(db.rpc('registrar_viaje',{
+p_base:$('base').value,
+p_salida:$('salida').value,
+p_llegada:$('llegada').value,
+p_eco:$('eco').value,
+p_operador:$('operador').value,
+p_destino:$('destino').value.trim(),
+p_velocidad:Number($('velocidad').value),
+p_contenedores:c
+}));
+await historial();
+mensaje('Viaje guardado correctamente');
+}catch(e){mensaje(e.message)}
+finally{boton.disabled=false}
+}
+async function historial(){
+try{
+const filas=await consulta(db.from('reporte_detalle')
+.select('*').order('salida',{ascending:false}).order('folio'));
+mostrar('<h2>Historial de contenedores</h2>'+
+(filas.length?filas.map(v=>`<article>
+<p class="folio">${esc(v.folio)}</p>
+<h3>${esc(v.numero)}</h3>
+<p>Salida: ${esc(v.salida)}</p>
+<p>Llegada: ${esc(v.llegada)}</p>
+<p>ECO: ${esc(v.eco)}</p>
+<p>Operador: ${esc(v.operador)}</p>
+<p>Cliente: ${esc(v.cliente)}</p>
+<p>Naviera: ${esc(v.naviera)}</p>
+<p>Origen: ${esc(v.origen)}</p>
+<p>Destino: ${esc(v.destino)}</p>
+<p class="${v.velocidad>95?'rojo':'verde'}">
+${esc(v.velocidad)} km/h</p>
+</article>`).join(''):'Sin registros'));
+mensaje('');
+}catch(e){mensaje(e.message)}
+}
+async function reportes(){
+try{
+const filas=await consulta(db.from('reporte_semanal')
+.select('*').order('inicio_semana',{ascending:false}));
+mostrar('<h2>Reportes semanales</h2>'+
+filas.map(v=>`<article>
+<h3>Semana del ${esc(v.inicio_semana)}</h3>
+<p>Viajes: ${esc(v.viajes)}</p>
+<p>Contenedores: ${esc(v.contenedores)}</p>
+<p>Dobles: ${esc(v.dobles)}</p>
+<p>Sencillos: ${esc(v.sencillos)}</p>
+<p class="rojo">Viajes con exceso: ${esc(v.viajes_exceso)}</p>
+<p>Velocidad máxima: ${esc(v.velocidad_maxima)} km/h</p>
+<p>Promedio de máximas: ${Number(v.promedio_maximas).toFixed(1)} km/h</p>
+</article>`).join(''));
+mensaje('');
+}catch(e){mensaje(e.message)}
+}
+async function catalogos(){
+try{
+await cargar();
+mostrar(`<section><h2>Catálogos</h2>
+<form id="cat">
+<label>Tipo</label>
+<select id="tipo">
+${['operador','unidad','cliente','naviera','origen','destino']
+.map(t=>`<option>${t}</option>`).join('')}
+</select>
+<label>Nombre o número ECO</label>
+<input id="nombre" required>
+<button>Agregar registro</button>
+</form></section>`+
+['operador','unidad','cliente','naviera','origen','destino']
+.map(t=>`<article><h3>${t.toUpperCase()}</h3>`+
+cats.filter(c=>c.tipo===t)
+.map(c=>`<p>${esc(c.nombre)} — ${c.activo?'Activo':'Inactivo'}</p>`).join('')+
+'</article>').join(''));
+$('cat').onsubmit=async e=>{
+e.preventDefault();
+try{
+await consulta(db.from('catalogos').insert({
+tipo:$('tipo').value,
+nombre:$('nombre').value.trim()
+}));
+await catalogos();
+mensaje('Registro agregado');
+}catch(e){mensaje(e.message)}
+};
+mensaje('');
+}catch(e){mensaje(e.message)}
+}
+db.auth.getSession().then(async({data})=>{
+if(data.session){
+try{await entrar()}
+catch(e){mensaje(e.message)}
+}
+});
+</script>
+</body>
+</html>
+
