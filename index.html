@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#12365b">
 <title>Control de viajes</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#f0f4f8;color:#172b40;font-family:Arial,sans-serif}
@@ -247,7 +247,7 @@ async function historial(){
 try{
 const filas=await consulta(db.from('reporte_detalle')
 .select('*').order('salida',{ascending:false}).order('folio'));
-mostrar('<h2>Historial de contenedores</h2><button onclick="exportarExcel()">Exportar a Excel (2 hojas)</button>'+
+mostrar('<h2>Historial de contenedores</h2><button onclick="exportarExcel(&quot;detalle&quot;)">Exportar a Excel</button>'+
 (filas.length?filas.map(v=>`<article>
 <p class="folio">${esc(v.folio)}</p>
 <h3>${esc(v.numero)}</h3>
@@ -269,7 +269,7 @@ async function reportes(){
 try{
 const filas=await consulta(db.from('reporte_semanal')
 .select('*').order('inicio_semana',{ascending:false}));
-mostrar('<h2>Reportes semanales</h2><button onclick="exportarExcel()">Exportar a Excel (2 hojas)</button>'+
+mostrar('<h2>Reportes semanales</h2><button onclick="exportarExcel(&quot;semanal&quot;)">Exportar a Excel</button>'+
 filas.map(v=>`<article>
 <h3>Semana del ${esc(v.inicio_semana)}</h3>
 <p>Viajes: ${esc(v.viajes)}</p>
@@ -283,8 +283,12 @@ filas.map(v=>`<article>
 mensaje('');
 }catch(e){mensaje(e.message)}
 }
-async function crearHojaExcel(detalle){
-const campos=detalle?[
+async function exportarExcel(tipo){
+ try{
+  if(typeof XLSX==='undefined')throw new Error('No se pudo cargar Excel. Revisa tu conexión.');
+  const libro=XLSX.utils.book_new();
+  for(const detalle of (tipo==='detalle'?[true]:[false,true])){
+  const campos=detalle?[
    ['folio','Folio'],['numero','Contenedor'],['salida','Salida'],['llegada','Llegada'],['eco','ECO'],['operador','Operador'],['cliente','Cliente'],['naviera','Naviera'],['origen','Origen'],['destino','Destino'],['velocidad','Velocidad máxima (km/h)']
   ]:[['inicio_semana','Inicio de semana'],['viajes','Viajes'],['contenedores','Contenedores'],['dobles','Dobles'],['sencillos','Sencillos'],['viajes_exceso','Viajes con exceso'],['velocidad_maxima','Velocidad máxima (km/h)'],['promedio_maximas','Promedio de máximas (km/h)']];
   const filas=[];
@@ -295,23 +299,18 @@ const campos=detalle?[
    filas.push(...lote);
    if(lote.length<500)break;
   }
+  if(!filas.length && !detalle)throw new Error('No hay registros para exportar');
   const hoja=XLSX.utils.aoa_to_sheet([campos.map(c=>c[1]),...filas.map(f=>campos.map(c=>f[c[0]]??''))]);
   hoja['!cols']=campos.map((c,i)=>({wch:Math.min(55,Math.max(c[1].length+2,...filas.slice(0,500).map(f=>String(f[c[0]]??'').length+2)))}));
   hoja['!autofilter']={ref:hoja['!ref']};
-  
- return hoja;
-}
-
-async function exportarExcel(){
- try{
-  if(typeof XLSX==='undefined')throw new Error('No se pudo cargar Excel. Revisa tu conexión.');
-  const libro=XLSX.utils.book_new();
-  const [resumen,detalle]=await Promise.all([crearHojaExcel(false),crearHojaExcel(true)]);
-  XLSX.utils.book_append_sheet(libro,resumen,'Resumen semanal');
-  XLSX.utils.book_append_sheet(libro,detalle,'Detalle de viajes');
+  const velocidad=campos.findIndex(c=>c[0]===(detalle?'velocidad':'velocidad_maxima'));
+  filas.forEach((f,i)=>{const celda=hoja[XLSX.utils.encode_cell({r:i+1,c:velocidad})];if(celda && Number(celda.v)>95)celda.s={font:{color:{rgb:'C62828'},bold:true},fill:{fgColor:{rgb:'FCE8E6'}}};});
+  campos.forEach((c,i)=>{hoja[XLSX.utils.encode_cell({r:0,c:i})].s={font:{bold:true,color:{rgb:'FFFFFF'}},fill:{fgColor:{rgb:'12365B'}}};});
+  XLSX.utils.book_append_sheet(libro,hoja,detalle?(tipo==='detalle'?'Historial':'Detalle de viajes'):'Resumen semanal');
+  }
   const fecha=new Date().toLocaleDateString('sv-SE');
-  XLSX.writeFile(libro,'Reporte_semanal_'+fecha+'.xlsx');
-  mensaje('Archivo Excel generado con dos hojas. Revisa las descargas de tu navegador.');
+  XLSX.writeFile(libro,(tipo==='detalle'?'Historial_':'Reporte_semanal_')+fecha+'.xlsx');
+  mensaje('Archivo Excel generado. Revisa las descargas de tu navegador.');
  }catch(e){mensaje(e.message)}
 }
 
