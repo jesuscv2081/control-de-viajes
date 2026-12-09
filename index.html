@@ -261,8 +261,45 @@ mostrar('<h2>Historial de contenedores</h2><button onclick="exportarExcel(&quot;
 <p>Destino: ${esc(v.destino)}</p>
 <p class="${v.velocidad>95?'rojo':'verde'}">
 ${esc(v.velocidad)} km/h</p>
+<button type="button" data-viaje="${esc(v.id)}" class="editar-viaje">✏️ Editar viaje</button>
 </article>`).join(''):'Sin registros'));
+$('contenido').querySelectorAll('.editar-viaje').forEach(b=>b.onclick=()=>editarViaje(b.dataset.viaje));
 mensaje('');
+}catch(e){mensaje(e.message)}
+}
+async function editarViaje(id){
+try{
+const [v,filas]=await Promise.all([
+consulta(db.from('viajes').select('id,eco,operador').eq('id',id).single()),
+consulta(db.from('reporte_detalle').select('folio,numero').eq('id',id).order('folio')),
+cargar()]);
+if(!filas.length)throw new Error('No se encontraron los folios del viaje');
+mostrar(`<section><h2>Editar viaje</h2>
+<p>${filas.map(f=>esc(f.folio)+' · '+esc(f.numero)).join('<br>')}</p>
+<p>Los cambios se aplicarán a todo el viaje. Los folios no se modifican.</p>
+<form id="editar_form">
+<label for="editar_eco">Unidad (ECO)</label>
+<input id="editar_eco" list="lista_unidad" value="${esc(v.eco)}" required>${lista('unidad')}
+<label for="editar_operador">Operador</label>
+<input id="editar_operador" list="lista_operador" value="${esc(v.operador)}" required>${lista('operador')}
+<button type="submit">Guardar cambios</button>
+<button type="button" onclick="historial()">Cancelar</button>
+</form></section>`);
+mensaje('');
+$('editar_form').onsubmit=async e=>{
+e.preventDefault();
+const eco=$('editar_eco').value.trim(),operador=$('editar_operador').value.trim();
+if(!eco||!operador){mensaje('Completa los datos');return;}
+if(!confirm('¿Guardar la unidad '+eco+' y el operador '+operador+' para todo el viaje?'))return;
+const botones=[...e.currentTarget.querySelectorAll('button')];
+botones.forEach(b=>b.disabled=true);
+try{
+await consulta(db.rpc('editar_viaje',{p_id:id,p_eco:eco,p_operador:operador}));
+await historial();
+mensaje('Viaje actualizado correctamente');
+}catch(e){mensaje(e.message)}
+finally{botones.forEach(b=>b.disabled=false)}
+};
 }catch(e){mensaje(e.message)}
 }
 async function reportes(){
