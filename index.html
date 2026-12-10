@@ -124,8 +124,9 @@ mensaje('');
 async function inicio(){
 try{
 await cargar();
-const semanas=await consulta(db.from('reporte_semanal').select('*').order('inicio_semana',{ascending:false}).limit(1));
-const w=semanas[0];
+const grupos=agruparSemanas(await detalleCompleto());
+const ultima=[...grupos.keys()].sort().pop();
+const w=ultima?{inicio_semana:ultima,...resumen(grupos.get(ultima))}:null;
 const metric=(n,v)=>`<div class="metric"><strong>${esc(v)}</strong><small>${esc(n)}</small></div>`;
 mostrar(`<section class="dashboard"><h2>Panel de operaciones</h2><div class="subtle">${w?'Última semana registrada · '+esc(w.inicio_semana):'Sin semanas registradas'}</div>
 <div class="metric-grid">${metric('Viajes registrados',w?.viajes??0)}${metric('Contenedores',w?.contenedores??0)}${metric('Unidades activas (catálogo)',cats.filter(c=>c.tipo==='unidad'&&c.activo).length)}${metric('Operadores activos (catálogo)',cats.filter(c=>c.tipo==='operador'&&c.activo).length)}</div>
@@ -306,54 +307,17 @@ finally{botones.forEach(b=>b.disabled=false)}
 };
 }catch(e){mensaje(e.message)}
 }
-async function reportes(){
-try{
-const filas=await consulta(db.from('reporte_semanal')
-.select('*').order('inicio_semana',{ascending:false}));
-mostrar('<h2>Reportes semanales</h2><button onclick="exportarExcel(&quot;semanal&quot;)">Exportar a Excel</button>'+
-filas.map(v=>`<article>
-<h3>Semana del ${esc(v.inicio_semana)}</h3>
-<p>Viajes: ${esc(v.viajes)}</p>
-<p>Contenedores: ${esc(v.contenedores)}</p>
-<p>Dobles: ${esc(v.dobles)}</p>
-<p>Sencillos: ${esc(v.sencillos)}</p>
-<p class="rojo">Viajes con exceso: ${esc(v.viajes_exceso)}</p>
-<p>Velocidad máxima: ${esc(v.velocidad_maxima)} km/h</p>
-<p>Promedio de máximas: ${Number(v.promedio_maximas).toFixed(1)} km/h</p>
-</article>`).join(''));
-mensaje('');
-}catch(e){mensaje(e.message)}
-}
-async function exportarExcel(tipo){
- try{
-  if(typeof XLSX==='undefined')throw new Error('No se pudo cargar Excel. Revisa tu conexión.');
-  const libro=XLSX.utils.book_new();
-  for(const detalle of (tipo==='detalle'?[true]:[false,true])){
-  const campos=detalle?[
-   ['folio','Folio'],['numero','Contenedor'],['salida','Salida'],['llegada','Llegada'],['eco','ECO'],['operador','Operador'],['cliente','Cliente'],['naviera','Naviera'],['origen','Origen'],['destino','Destino'],['velocidad','Velocidad máxima (km/h)']
-  ]:[['inicio_semana','Inicio de semana'],['viajes','Viajes'],['contenedores','Contenedores'],['dobles','Dobles'],['sencillos','Sencillos'],['viajes_exceso','Viajes con exceso'],['velocidad_maxima','Velocidad máxima (km/h)'],['promedio_maximas','Promedio de máximas (km/h)']];
-  const filas=[];
-  for(let desde=0;;desde+=500){
-   let q=db.from(detalle?'reporte_detalle':'reporte_semanal').select(campos.map(c=>c[0]).join(','));
-   q=detalle?q.order('salida',{ascending:false}).order('folio').order('numero'):q.order('inicio_semana',{ascending:false});
-   const lote=await consulta(q.range(desde,desde+499));
-   filas.push(...lote);
-   if(lote.length<500)break;
-  }
-  if(!filas.length && !detalle)throw new Error('No hay registros para exportar');
-  const hoja=XLSX.utils.aoa_to_sheet([campos.map(c=>c[1]),...filas.map(f=>campos.map(c=>f[c[0]]??''))]);
-  hoja['!cols']=campos.map((c,i)=>({wch:Math.min(55,Math.max(c[1].length+2,...filas.slice(0,500).map(f=>String(f[c[0]]??'').length+2)))}));
-  hoja['!autofilter']={ref:hoja['!ref']};
-  const velocidad=campos.findIndex(c=>c[0]===(detalle?'velocidad':'velocidad_maxima'));
-  filas.forEach((f,i)=>{const celda=hoja[XLSX.utils.encode_cell({r:i+1,c:velocidad})];if(celda && Number(celda.v)>95)celda.s={font:{color:{rgb:'C62828'},bold:true},fill:{fgColor:{rgb:'FCE8E6'}}};});
-  campos.forEach((c,i)=>{hoja[XLSX.utils.encode_cell({r:0,c:i})].s={font:{bold:true,color:{rgb:'FFFFFF'}},fill:{fgColor:{rgb:'12365B'}}};});
-  XLSX.utils.book_append_sheet(libro,hoja,detalle?(tipo==='detalle'?'Historial':'Detalle de viajes'):'Resumen semanal');
-  }
-  const fecha=new Date().toLocaleDateString('sv-SE');
-  XLSX.writeFile(libro,(tipo==='detalle'?'Historial_':'Reporte_semanal_')+fecha+'.xlsx');
-  mensaje('Archivo Excel generado. Revisa las descargas de tu navegador.');
- }catch(e){mensaje(e.message)}
-}
+function fechaISO(d){return d.toISOString().slice(0,10)}
+function semanaDe(s){const d=new Date(s.slice(0,10)+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return fechaISO(d)}
+function sumarDias(s,n){const d=new Date(s+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return fechaISO(d)}
+function numeroSemana(s){const j=new Date(sumarDias(s,3)+'T00:00:00Z');return Math.ceil(((j-Date.UTC(j.getUTCFullYear(),0,1))/86400000+1)/7)}
+function fechaLarga(s){return new Date(s+'T00:00:00Z').toLocaleDateString('es-MX',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'})}
+function tituloSemana(s){return `Reporte de Monitoreo semana ${numeroSemana(s)} del día ${fechaLarga(s)} al ${fechaLarga(sumarDias(s,6))}`}
+async function detalleCompleto(){const filas=[];for(let i=0;;i+=500){const lote=await consulta(db.from('reporte_detalle').select('id,folio,numero,salida,llegada,eco,operador,cliente,naviera,origen,destino,velocidad').order('salida').order('folio').order('numero').range(i,i+499));filas.push(...lote);if(lote.length<500)return filas}}
+function agruparSemanas(filas){const m=new Map();for(const f of filas){const s=semanaDe(f.salida);if(!m.has(s))m.set(s,[]);m.get(s).push(f)}return m}
+function resumen(filas){const m=new Map();for(const f of filas){if(!m.has(f.id))m.set(f.id,[]);m.get(f.id).push(f)}const grupos=[...m.values()],vel=grupos.map(g=>Number(g[0].velocidad));return {viajes:grupos.length,contenedores:filas.length,dobles:grupos.filter(g=>g.length===2).length,sencillos:grupos.filter(g=>g.length===1).length,viajes_exceso:vel.filter(v=>v>95).length,velocidad_maxima:vel.length?Math.max(...vel):0,promedio_maximas:vel.length?vel.reduce((a,b)=>a+b,0)/vel.length:0}}
+async function reportes(){try{const m=agruparSemanas(await detalleCompleto());const hoy=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Mexico_City',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());const actual=semanaDe(hoy);if(!m.has(actual))m.set(actual,[]);mostrar('<h2>Reportes semanales</h2>'+[...m.keys()].sort().reverse().map(s=>{const v=resumen(m.get(s));return `<article><h3>${esc(tituloSemana(s))}</h3><p>Viajes: ${v.viajes}</p><p>Contenedores: ${v.contenedores}</p><p>Dobles: ${v.dobles}</p><p>Sencillos: ${v.sencillos}</p><p class="rojo">Viajes con exceso: ${v.viajes_exceso}</p><p>Velocidad máxima: ${v.velocidad_maxima} km/h</p><p>Promedio de máximas: ${v.promedio_maximas.toFixed(1)} km/h</p><button onclick="exportarExcel('semanal','${s}')">Exportar esta semana a Excel</button></article>`}).join(''));mensaje('')}catch(e){mensaje(e.message)}}
+async function exportarExcel(tipo,semana){try{if(tipo==='semanal'&&!semana){await reportes();return}if(typeof XLSX==='undefined')throw new Error('No se pudo cargar Excel. Revisa tu conexión.');let filas=await detalleCompleto();if(semana)filas=filas.filter(f=>semanaDe(f.salida)===semana);filas.sort((a,b)=>String(a.folio).localeCompare(String(b.folio),'es',{numeric:true}));filas.sort((a,b)=>{const n=x=>Number(String(x.folio).match(/\d+$/)?.[0]??0);return n(a)-n(b)});const campos=['folio','salida','llegada','naviera','cliente','origen','destino','eco','operador','numero','velocidad'];const encabezados=['Folio','Fecha de Salida','Fecha de Llegada','Naviera','Cliente','Origen','Destino','Eco','Op','Contenedores','Vel Máxima'];const titulo=semana?tituloSemana(semana):'Historial de viajes';const datos=[[titulo,...Array(10).fill('')],encabezados,...filas.map(f=>campos.map(k=>['salida','llegada'].includes(k)&&f[k]?String(f[k]).slice(0,10).split('-').reverse().join('/'):f[k]??''))];const hoja=XLSX.utils.aoa_to_sheet(datos);hoja['!merges']=[{s:{r:0,c:0},e:{r:0,c:10}}];const lado={style:'thin',color:{rgb:'000000'}};for(let r=0;r<datos.length;r++)for(let c=0;c<11;c++){const a=XLSX.utils.encode_cell({r,c});const cel=hoja[a]||(hoja[a]={t:'s',v:''});cel.s={font:{name:'Arial',bold:r<2||c===0||c===10&&Number(cel.v)>95,color:{rgb:r>=2&&(c===0||c===10&&Number(cel.v)>95)?'C00000':'000000'}},alignment:{horizontal:'center',vertical:'center',wrapText:true},border:{top:lado,bottom:lado,left:lado,right:lado},...(r<2?{fill:{fgColor:{rgb:'FFFF00'}}}:{})}}for(let i=0;i<filas.length-1;i++){const a=filas[i],b=filas[i+1];if(a.id!=null&&a.id===b.id){for(const c of [7,8,10]){if(a[campos[c]]===b[campos[c]]){hoja['!merges'].push({s:{r:i+2,c},e:{r:i+3,c}});hoja[XLSX.utils.encode_cell({r:i+3,c})].v=''}}i++}}hoja['!cols']=[14,17,17,20,38,24,24,12,27,22,16].map(wch=>({wch}));hoja['!rows']=[{hpt:34},{hpt:30},...filas.map(()=>({hpt:32}))];const libro=XLSX.utils.book_new();XLSX.utils.book_append_sheet(libro,hoja,semana?'Semana '+numeroSemana(semana):'Historial');if(semana){const v=resumen(filas);const resumenHoja=XLSX.utils.aoa_to_sheet([['Inicio de semana','Fin de semana','Viajes','Contenedores','Dobles','Sencillos','Viajes con exceso','Velocidad máxima','Promedio de máximas'],[semana,sumarDias(semana,6),v.viajes,v.contenedores,v.dobles,v.sencillos,v.viajes_exceso,v.velocidad_maxima,v.promedio_maximas]]);resumenHoja['!cols']=Array.from({length:9},()=>({wch:23}));XLSX.utils.book_append_sheet(libro,resumenHoja,'Resumen semanal')}XLSX.writeFile(libro,semana?'Reporte_semana_'+numeroSemana(semana)+'_'+semana+'.xlsx':'Historial_viajes.xlsx');mensaje('Archivo Excel generado. Revisa tus descargas.')}catch(e){mensaje(e.message)}}
 
 async function catalogos(){
 try{
